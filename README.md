@@ -194,7 +194,7 @@ Special thanks to [cli-guidelines](https://github.com/cli-guidelines/cli-guideli
 <!--
 if adding glob support:
 
-bun add is-glob @types/is-glob micromatch @types/micromatch
+vp add is-glob @types/is-glob micromatch @types/micromatch
 
 cmd.addOption(new Option('--glob <GLOB>', `operate on matched files - ${terminalLink('Wikipedia', 'https://en.wikipedia.org/wiki/Glob_(programming)')}`));
 

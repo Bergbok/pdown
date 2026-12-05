@@ -1,8 +1,6 @@
 {
 	"name": "pdown",
-	"type": "module",
 	"version": "1.0.5",
-	"license": "AGPL-3.0-only",
 	"description": "Command-line tool for downloading files from Proton Drive",
 	"keywords": [
 		"cli",
@@ -13,30 +11,30 @@
 		"puppeteer",
 		"typescript"
 	],
+	"homepage": "https://github.com/Bergbok/pdown",
+	"bugs": "https://github.com/Bergbok/pdown/issues",
+	"license": "AGPL-3.0-only",
 	"author": {
 		"name": "Bergbok",
 		"url": "https://github.com/Bergbok"
 	},
 	"repository": "github:Bergbok/pdown",
-	"homepage": "https://github.com/Bergbok/pdown",
-	"bugs": "https://github.com/Bergbok/pdown/issues",
+	"bin": "cli.js",
 	"files": [
 		"*.js",
 		"pdown.d.ts"
 	],
-	"types": "pdown.d.ts",
+	"type": "module",
 	"main": "pdown.js",
-	"bin": "cli.js",
-	"simple-git-hooks": {
-		"pre-commit": "bun pretty-quick --staged"
-	},
+	"types": "pdown.d.ts",
 	"scripts": {
 		"build": "rm -r build; tsc",
-		"watch": "tsc --watch",
+		"fmt": "vp fmt .",
 		"postpack": "rm *.js *.d.ts",
 		"prepack": "cp build/types/src/pdown.d.ts . && cp build/src/* . && sed -i 's|../package.json|./package.json|g' cli.js",
-		"prettier": "prettier --write .",
-		"test": "vitest"
+		"prepare": "vp config",
+		"test": "vp test",
+		"watch": "tsc --watch"
 	},
 	"dependencies": {
 		"chalk": "^6.0.1",
@@ -53,14 +51,18 @@
 		"winston": "^3.18.3"
 	},
 	"devDependencies": {
-		"@bergbok/prettier-config": "^1.1.0",
-		"@commander-js/extra-typings": "^14.0.0",
+		"@bergbok/oxfmt-config": "^1.0.0",
+		"@commander-js/extra-typings": "^15.1.0",
 		"@types/cli-progress": "^3.11.6",
 		"@types/mime-db": "^1.43.6",
-		"prettier": "^3.6.2",
-		"pretty-quick": "^4.2.2",
-		"simple-git-hooks": "^2.13.1",
 		"typescript": "^6.0.2",
-		"vitest": "^4.0.6"
+		"vite-plus": "catalog:"
+	},
+	"devEngines": {
+		"packageManager": {
+			"name": "pnpm",
+			"version": "^12.0.0",
+			"onFail": "download"
+		}
 	}
 }

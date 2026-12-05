@@ -33,7 +33,7 @@ export interface FileInfo {
 	children?: FileInfo[];
 	/** MIME Type returned by Proton's API */
 	mimeType: string;
-	/**	Folder / filename, might not include a file extension. */
+	/** Folder / filename, might not include a file extension. */
 	name: string;
 	/** Size in bytes. */
 	size?: number;

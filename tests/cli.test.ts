@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execSync } from 'child_process';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vite-plus/test';
 
 const CLI_PATH = path.resolve('./build/src/cli.js');
 const DISABLE_SANDBOX = process.env.GITHUB_ACTIONS ? `--puppeteerOptions '{"args":["--no-sandbox"]}'` : '';
