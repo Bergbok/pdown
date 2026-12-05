@@ -1,6 +1,3 @@
-> [!IMPORTANT]  
-> Use [Proton's official CLI](https://proton.me/blog/proton-drive-cli) instead.
-
 <div align='center'>
 	<h1>pdown</h1>
 	<p><b><a href='https://proton.me/drive'>Proton Drive</a> file downloader</b></p>
@@ -42,27 +39,26 @@
 	</picture>
 </div><br>
 
-Uses browser automation via [Puppeteer](https://github.com/puppeteer/puppeteer).  
-Will be rewritten to use [Proton's Drive SDK](https://proton.me/blog/proton-drive-sdk-preview) once it's stable and has docs.
+Uses [Proton's Drive SDK](https://github.com/ProtonDriveApps/sdk) to access public links, no browser required.
 
 ### Installation
 
 ```bash
-# recommended method
-# alias pdown to one of these
-npx pdown
-bunx pdown
-pnpx pdown
-yarn dlx pdown
-```
-
-```bash
-# alternative		   # won't update automatically
+# won't update automatically
+vp add -g pdown
 npm add -g pdown   	   # npm update -g pdown
-bun add -g pdown   	   # bun update -g pdown
 pnpm add -g pdown	   # pnpm update -g pdown
 yarn global add pdown  # yarn global upgrade pdown
 # omit the global arguments when using via script
+```
+
+```bash
+# updates automatically
+# alias pdown to one of these
+vpx pdown
+npx pdown
+pnpx pdown
+yarn dlx pdown
 ```
 
 ## Usage
@@ -79,13 +75,11 @@ Commands:
   help [options] [command]           display help for command
 
 Global Options:
-  -c, --cookies <FILE>               path to a Netscape cookie file
   -d, --debug                        show more informations and write log to ./pdown.log (env: DEBUG)
   --json                             output results and logs as JSON
   -p, --password <PASSWORD>          share password, if set (env: SHARE_PASSWORD)
-  --puppeteerOptions <OPTIONS>       options to pass to Puppeteer (JSON) - https://pptr.dev/api/puppeteer.launchoptions
   -q, --quiet                        suppress all output except errors
-  --speed <KBPS>                     limit connection speed (in kilobytes per second)
+  --speed <KBPS>                     limit download speed (in kilobytes per second)
   -u, --user-agent <UA>              override default user agent (env: USER_AGENT)
   --verbose                          same as --debug (env: DEBUG)
   -V, --version                      output the version number
@@ -106,9 +100,9 @@ ls Options:
 $ pdown ls KGER0RS624#LzmiMIuikOuj --recursive
 KGER0RS624#LzmiMIuikOuj - pdown
 Path                              Size      MIME Type
-example.txt                       54B       text/plain
-subfolder/example.jpeg            1048576B  image/jpeg
-subfolder/subfolder-2/example.mp4 13631488B video/mp4
+example.txt                       3B        text/plain
+subfolder/example.jpeg            1127440B  image/jpeg
+subfolder/subfolder-2/example.mp4 13924702B video/mp4
 
 $ pdown ls KGER0RS624#LzmiMIuikOuj --json | jq '.message | fromjson'
 [
@@ -125,7 +119,7 @@ $ pdown ls KGER0RS624#LzmiMIuikOuj --json | jq '.message | fromjson'
         {
           "mimeType": "text/plain",
           "name": "example.txt",
-          "size": 54
+          "size": 3
         }
       ]
     }
@@ -138,18 +132,19 @@ $ cat ~/Downloads/example.txt
 :)
 
 # download password protected share
-$ pdown Y5J2AT9QJ0#HjVxIlCjfd99 --password 'love' --quiet
+$ pdown Y5J2AT9QJ0#HjVxIlCjfd99 --password 'love'
+
+# folder shares are downloaded as folders, existing files are never overwritten
+$ pdown KGER0RS624#LzmiMIuikOuj -o ~/Downloads
+$ find ~/Downloads/pdown -type f
+/home/user/Downloads/pdown/example.txt
+/home/user/Downloads/pdown/subfolder/example.jpeg
+/home/user/Downloads/pdown/subfolder/subfolder-2/example.mp4
 
 # download multiple shares concurrently using SI measurements - https://www.bipm.org/en/measurement-units/si-prefixes
 $ pdown KGER0RS624#LzmiMIuikOuj 65PCM21WW8#CxaogwECfsqg --si --speed 1500
-pdown.zip            |████████████████████████▒░░░░░░|  81% | 12.39M /  15.29M | 1.50M/s
+pdown                |████████████████████████▒░░░░░░|  81% | 12.19M /  15.05M | 1.50M/s
 cool video.mp4       |█▒░░░░░░░░░░░░░░░░░░░░░░░░░░░░░|   3% | 13.64M / 362.08M | 1.50M/s
-
-# run with visible GUI
-$ pdown YXNRS51SXM#lvWyeftvX7R7 --puppeteerOptions '{"headless": false}' --quiet
-
-# run with custom chromium binary, required on ARM64 (https://github.com/puppeteer/puppeteer/issues/7740)
-$ pdown YXNRS51SXM#lvWyeftvX7R7 --puppeteerOptions '{"executablePath": "/usr/bin/chromium-browser"}' --quiet
 ```
 
 ### via script
