@@ -1,5 +1,5 @@
 import winston from 'winston';
-import type { SizeFormatOptions } from './types/cli.js';
+import type { SizeFormatOptions } from './types/cli.ts';
 
 /** removes characters added by terminalLink() */
 export const unlink = winston.format((info) => {

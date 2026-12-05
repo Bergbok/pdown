@@ -1,22 +1,19 @@
 #!/usr/bin/env node
 
-import fs from 'fs';
 import os from 'os';
 import ora from 'ora';
 import chalk from 'chalk';
 import winston from 'winston';
 import Table from 'cli-table3';
-import PDown from './pdown.js';
+import PDown from './pdown.ts';
 import terminalLink from 'terminal-link';
-import parseJson, { JSONError } from 'parse-json';
 import packageJSON from '../package.json' with { type: 'json' };
 import { Command, Option } from 'commander';
-import { createFileTransport, logger } from './logger.js';
+import { createFileTransport, logger } from './logger.ts';
 import { MultiBar, Presets, SingleBar } from 'cli-progress';
-import { formatBytes, formatFilename, formatProgress, formatSpeed, uncolorize, unlink } from './formatters.js';
-import type { DownloadCommandOptions, ListCommandOptions, SizeFormatOptions } from './types/cli.js';
-import type { LaunchOptions } from 'puppeteer';
-import type { FileInfo } from './pdown.js';
+import { formatBytes, formatFilename, formatProgress, formatSpeed, uncolorize, unlink } from './formatters.ts';
+import type { FileInfo } from './pdown.ts';
+import type { DownloadCommandOptions, ListCommandOptions, SizeFormatOptions } from './types/cli.ts';
 
 const purple = chalk.hex('#6D4AFF');
 
@@ -25,31 +22,11 @@ class RootCommand extends Command {
 		const cmd = new Command(name);
 		cmd.usage('<URL/ID...> [options]');
 		cmd.optionsGroup('Global Options:');
-		cmd.addOption(new Option('-c, --cookies <FILE>', 'path to a Netscape cookie file'));
 		cmd.addOption(new Option('-d, --debug', 'show more informations and write log to ./pdown.log').env('DEBUG').implies({ verbose: true }));
 		cmd.addOption(new Option('--json', 'output results and logs as JSON'));
 		cmd.addOption(new Option('-p, --password <PASSWORD>', 'share password, if set').env('SHARE_PASSWORD'));
-		cmd.addOption(
-			new Option(
-				'--puppeteerOptions <OPTIONS>',
-				`options to pass to Puppeteer (JSON) - ${terminalLink('docs', 'https://pptr.dev/api/puppeteer.launchoptions')}`
-			).argParser((value: string) => {
-				try {
-					return parseJson(value, '--puppeteerOptions') as LaunchOptions;
-				} catch (error) {
-					if (error instanceof JSONError) {
-						logger.error(chalk.red(error.message));
-						if (error.codeFrame) logger.error(error.codeFrame);
-					} else {
-						logger.error(chalk.red('Failed to parse --puppeteerOptions'));
-						logger.error(String(error));
-					}
-					process.exit(1);
-				}
-			})
-		);
 		cmd.addOption(new Option('-q, --quiet', 'suppress all output except errors').conflicts(['debug', 'verbose']));
-		cmd.addOption(new Option('--speed <KBPS>', 'limit connection speed (in kilobytes per second)').argParser(parseInt));
+		cmd.addOption(new Option('--speed <KBPS>', 'limit download speed (in kilobytes per second)').argParser(parseInt));
 		cmd.addOption(
 			new Option(
 				'-u, --user-agent <UA>',
@@ -166,10 +143,8 @@ program
 		assertNonEmptySet(urls);
 
 		const pdown = new PDown({
-			cookies: options.cookies && fs.readFileSync(options.cookies, 'utf8'),
 			logger: logger,
 			downloadPath: options.output!,
-			puppeteerOptions: options.puppeteerOptions,
 			speed: options.speed,
 			userAgent: options.userAgent
 		});
@@ -293,9 +268,7 @@ program
 		assertNonEmptySet(urls);
 
 		const pdown = new PDown({
-			cookies: options.cookies && fs.readFileSync(options.cookies, 'utf8'),
 			logger: logger,
-			puppeteerOptions: options.puppeteerOptions,
 			speed: options.speed,
 			userAgent: options.userAgent
 		});
@@ -327,12 +300,12 @@ program
 					const currentPath = path ? `${path}/${file.name}` : file.name;
 					const result: Array<FileInfo & { path: string }> = [];
 
-					// Only include if it's not a folder
+					// only include if it's not a folder
 					if (file.mimeType !== 'folder') {
 						result.push({ ...file, path: currentPath });
 					}
 
-					// Recursively add children
+					// recursively add children
 					if (file.children) {
 						file.children.forEach((child) => {
 							result.push(...flattenFiles(child, currentPath));

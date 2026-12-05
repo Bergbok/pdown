@@ -1,25 +1,72 @@
+// Uint8Array base64/hex helpers are used throughout the Proton Drive SDK and are only native from Node.js 25
+import 'core-js/proposals/array-buffer-base64';
+import fs from 'fs';
 import path from 'path';
 import winston from 'winston';
-import puppeteer from 'puppeteer';
-import { TimeoutError } from 'puppeteer';
-import { selectors } from './selectors.js';
 import { TypedEmitter } from 'tiny-typed-emitter';
-import { CookieJar } from 'netscape-cookies-parser2';
-import type { Browser, CookieData, HTTPResponse, LaunchOptions, Page } from 'puppeteer';
-import type { FolderInfoAPIResponse, ShareInfoAPIResponse } from './types/api.d.ts';
-import type { Cookies as NetscapeCookie } from 'netscape-cookies-parser2';
+import { NodeType, ProtonDriveError, ValidationError } from '@protontech/drive-sdk';
+import { createDriveClient } from './sdk.ts';
+import { Throttle, availablePath, createFileSink, sanitizeFilename } from './files.ts';
 import type { Logger } from 'winston';
+import type { NodeEntity, ProtonDriveClient } from '@protontech/drive-sdk';
+
+type PublicLinkClient = Awaited<ReturnType<ProtonDriveClient['experimental']['authURLAccess']>>;
+
+interface Share {
+	client: PublicLinkClient;
+	root: NodeEntity;
+	shareID: string;
+}
+
+interface ShareEntry {
+	node: NodeEntity;
+	/** sanitized path segments from the share root to the node, including its own name */
+	segments: string[];
+}
 
 const shareIDRegex = /[A-Za-z0-9]+#[A-Za-z0-9]+/;
 
-export { selectors };
+/** Proton API code returned for unknown share tokens */
+const API_CODE_NOT_FOUND = 2501;
+
+/** how often download progress events are emitted, in milliseconds */
+const PROGRESS_INTERVAL = 250;
+
+/** time span that the reported download speed is averaged over, in milliseconds */
+const SPEED_WINDOW = 3000;
+
+const collator = new Intl.Collator(undefined, { numeric: true });
+
+const getName = (node: NodeEntity): string => {
+	if (node.name.ok) return node.name.value;
+	// invalid names still come with a displayable placeholder; undecryptable names do not.
+	return node.name.error instanceof Error ? node.uid : node.name.error.name;
+};
+
+/** folders first, then by name - the order Proton Drive's web client shows by default */
+const compareNodes = (a: NodeEntity, b: NodeEntity) => {
+	const aIsFolder = a.type === NodeType.Folder;
+	const bIsFolder = b.type === NodeType.Folder;
+	if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
+	return collator.compare(getName(a), getName(b));
+};
+
+const getApiCode = (error: unknown): number | undefined =>
+	error instanceof ProtonDriveError && 'code' in error && typeof error.code === 'number' ? error.code : undefined;
+
+const withShareID = (shareID: string, error: unknown): Error => {
+	const message = error instanceof Error ? error.message : String(error);
+	if (message.startsWith(`[${shareID}]`)) return error as Error;
+	return new Error(`[${shareID}] ${message}`, { cause: error });
+};
 
 export interface PDownOptions {
-	cookies?: string;
+	/** folder that downloads are saved to, defaults to the current working directory */
 	downloadPath?: string;
 	logger?: Logger;
-	puppeteerOptions?: LaunchOptions;
+	/** limits download speed, in kilobytes per second */
 	speed?: number;
+	/** overrides the User-Agent header sent to Proton's API */
 	userAgent?: string;
 }
 
@@ -29,13 +76,13 @@ export interface ListResult {
 }
 
 export interface FileInfo {
-	/** Files contained in folder. */
+	/** files contained in folder */
 	children?: FileInfo[];
-	/** MIME Type returned by Proton's API */
+	/** MIME Type returned by Proton's API, `folder` for folders */
 	mimeType: string;
-	/** Folder / filename, might not include a file extension. */
+	/** folder / filename, might not include a file extension */
 	name: string;
-	/** Size in bytes. */
+	/** size in bytes, as claimed by the uploader */
 	size?: number;
 }
 
@@ -48,332 +95,178 @@ export interface PDownEvents {
 }
 
 export default class PDown extends TypedEmitter<PDownEvents> {
-	private cookies?: string;
-	private downloadPath?: string;
+	private downloadPath: string;
 	private logger: Logger;
-	private puppeteerOptions?: LaunchOptions;
 	private speed?: number;
 	private userAgent?: string;
 
 	constructor(options: PDownOptions = {}) {
 		super();
-		this.cookies = options.cookies;
-		this.downloadPath = options.downloadPath && path.resolve(options.downloadPath);
+		this.downloadPath = path.resolve(options.downloadPath ?? process.cwd());
 		this.logger = options.logger || winston.createLogger({ silent: true });
-		this.puppeteerOptions = options.puppeteerOptions;
 		this.speed = options.speed;
 		this.userAgent = options.userAgent;
 	}
 
-	private async createBrowser(): Promise<Browser> {
-		const puppeteerOptions: LaunchOptions = {
-			// headless: false,
-			defaultViewport: null,
-			...this.puppeteerOptions
-		};
+	/** authenticates to a public link and resolves its root node, which is the shared file or folder */
+	private async openShare(url: string, password?: string): Promise<Share> {
+		const shareID = url.match(shareIDRegex)?.[0] ?? url;
+		const drive = createDriveClient({ logger: this.logger, userAgent: this.userAgent });
 
-		this.logger.debug('Starting browser instance');
-		const browser = await puppeteer.launch(puppeteerOptions);
-
-		if (this.cookies) {
-			const netscapeCookies: NetscapeCookie[] = new CookieJar(this.cookies).parse();
-			const puppeteerCookies: CookieData[] = netscapeCookies.map((cookie) => ({
-				name: cookie.name,
-				value: cookie.value,
-				domain: cookie.domain,
-				path: cookie.path,
-				secure: cookie.secure,
-				expires: cookie.expires
-			}));
-
-			await browser.setCookie(...puppeteerCookies);
-		}
-
-		return browser;
-	}
-
-	private async createPage(browser: Browser): Promise<Page> {
-		const page = await browser.newPage();
-
-		if (this.userAgent) {
-			await page.setUserAgent({ userAgent: this.userAgent });
-		}
-
-		if (this.speed) {
-			const bytesPerSecond = this.speed * 1000;
-			await page.emulateNetworkConditions({
-				download: bytesPerSecond,
-				upload: bytesPerSecond,
-				latency: 0
-			});
-			this.logger.debug(`Throttling network to ${this.speed} kB/s`);
-		}
-
-		if (this.downloadPath) {
-			const client = await page.createCDPSession();
-			await client.send('Browser.setDownloadBehavior', {
-				behavior: 'allow',
-				eventsEnabled: true,
-				downloadPath: this.downloadPath
-			});
-
-			client.on('Browser.downloadProgress', async (event) => {
-				if (event.state === 'completed') {
-					this.logger.debug('Download complete, closing browser\r');
-					await new Promise((resolve) => setTimeout(resolve, 1000));
-					await this.exit(browser);
-				}
-			});
-		}
-
-		return page;
-	}
-
-	private async handleApiResponse(
-		response: HTTPResponse,
-		shareID: string,
-		setShareInfo: (info: ShareInfoAPIResponse) => void,
-		setFolderInfo: (info: FolderInfoAPIResponse) => void
-	) {
-		const shareInfoApiCall = `/api/drive/urls/${shareID.split('#')[0]}`;
-		const shareAuthApiCall = `${shareInfoApiCall}/auth`;
-		const shareInfoInfoApiCall = `${shareInfoApiCall}/info`;
-		const folderInfoApiCall = `https://drive.proton.me${shareInfoApiCall}/folders`;
-
-		switch (true) {
-			case !response.ok() && response.status() === 422:
-				switch (true) {
-					case response.url().endsWith(shareInfoInfoApiCall):
-						throw new Error(`[${shareID}] Share not found or invalid URL`);
-					case response.url().endsWith(shareAuthApiCall):
-						throw new Error(`[${shareID}] Invalid password (API)`);
-				}
-				break;
-			case response.url().endsWith(shareInfoApiCall):
-				setShareInfo(await response.json());
-				break;
-			case response.url().startsWith(folderInfoApiCall):
-				setFolderInfo(await response.json());
-				break;
-		}
-	}
-
-	private async handlePageLoad(page: Page, password?: string): Promise<void> {
-		const shareID = page.url().match(shareIDRegex)?.[0];
-
-		await page.evaluate(() => {
-			// Tooltips get in the way when crawling folders
-			const style = document.createElement('style');
-			style.textContent = '.tooltip, [role=tooltip] { display: none !important; }';
-			document.head.appendChild(style);
-
-			localStorage.setItem('dont-ask-desktop-notification', 'true');
+		this.logger.debug(`[${shareID}] Fetching share info`);
+		const info = await drive.experimental.getURLAccessInfo(url).catch((error: unknown) => {
+			throw getApiCode(error) === API_CODE_NOT_FOUND ? new Error(`[${shareID}] Share not found or invalid URL`) : withShareID(shareID, error);
 		});
 
-		try {
-			this.logger.debug(`[${shareID}] Locating password input`);
-			const passwordInput = await page.locator(selectors.passwordInput).setTimeout(2500).waitHandle();
+		if (info.isLegacy) {
+			throw new Error(`[${shareID}] Legacy share links are not supported`);
+		}
 
-			if (!password) {
-				throw new Error(`[${shareID}] Permission Denied: no password provided`);
+		if (info.isCustomPasswordProtected && !password) {
+			throw new Error(`[${shareID}] Permission Denied: no password provided`);
+		}
+
+		this.logger.debug(`[${shareID}] Authenticating${info.isCustomPasswordProtected ? ' with password' : ''}`);
+		const client = await drive.experimental
+			.authURLAccess(url, info.isCustomPasswordProtected ? password : undefined, true)
+			.catch((error: unknown) => {
+				// the API rejects the SRP proof when the password (custom one or the one in the URL fragment) is wrong.
+				if (!(error instanceof ValidationError)) throw withShareID(shareID, error);
+				throw info.isCustomPasswordProtected
+					? new Error(`[${shareID}] Permission Denied: incorrect password`, { cause: error })
+					: new Error(`[${shareID}] Share not found or invalid URL`, { cause: error });
+			});
+
+		const root = await client.getRootNode();
+		this.logger.debug(`[${shareID}] Opened ${root.type} "${getName(root)}"`);
+		return { client, root, shareID };
+	}
+
+	private async listChildren(share: Share, folder: NodeEntity): Promise<NodeEntity[]> {
+		const uids = await Array.fromAsync(share.client.iterateFolderChildrenNodeUids(folder));
+		const children: NodeEntity[] = [];
+
+		for await (const node of share.client.iterateNodes(uids)) {
+			if ('missingUid' in node) {
+				this.logger.debug(`[${share.shareID}] Skipping missing node ${node.missingUid}`);
+			} else if (!node.trashTime) {
+				children.push(node);
 			}
+		}
 
-			this.logger.debug(`[${shareID}] Password input found, entering password`);
+		this.logger.debug(`[${share.shareID}] Found ${children.length} items in "${getName(folder)}"`);
+		return children.sort(compareNodes);
+	}
 
-			await passwordInput.type(password);
-			await passwordInput.press('Enter');
-		} catch (error) {
-			if (error instanceof TimeoutError) {
-				this.logger.debug(`[${shareID}] No password input found, proceeding`);
-			} else {
-				throw error;
+	private async describe(share: Share, node: NodeEntity, depth: number, recursive?: boolean): Promise<FileInfo> {
+		if (node.type !== NodeType.Folder) {
+			const size = node.activeRevision?.claimedSize;
+			return {
+				mimeType: node.mediaType ?? 'application/octet-stream',
+				name: getName(node),
+				...(size !== undefined && { size })
+			};
+		}
+
+		const info: FileInfo = { mimeType: 'folder', name: getName(node) };
+		if (depth === 0 || recursive) {
+			info.children = [];
+			for (const child of await this.listChildren(share, node)) {
+				info.children.push(await this.describe(share, child, depth + 1, recursive));
 			}
-		} finally {
-			const result = await Promise.race([
-				page
-					.locator(selectors.tableRows)
-					.setTimeout(2500)
-					.wait()
-					.then(() => 'success')
-					.catch(() => undefined),
-				page
-					.locator(selectors.fileShareProof)
-					.setTimeout(2500)
-					.wait()
-					.then(() => 'success')
-					.catch(() => undefined),
-				page
-					.locator(selectors.incorrectPasswordPopup)
-					.setTimeout(2500)
-					.wait()
-					.then(() => 'incorrect')
-					.catch(() => undefined)
-			]);
+		}
+		return info;
+	}
 
-			if (result === 'incorrect') {
-				throw new Error(`[${shareID}] Permission Denied: incorrect password`);
-			}
+	/** yields every node below `folder` depth-first, so folders always come before their contents */
+	private async *walk(share: Share, folder: NodeEntity, parent: string[] = []): AsyncGenerator<ShareEntry> {
+		for (const node of await this.listChildren(share, folder)) {
+			const segments = [...parent, sanitizeFilename(getName(node))];
+			yield { node, segments };
+			if (node.type === NodeType.Folder) yield* this.walk(share, node, segments);
 		}
 	}
 
-	private async waitForDownload(page: Page): Promise<void> {
-		const shareID = page.url().match(shareIDRegex)?.[0]!;
+	private async download(share: Share): Promise<void> {
+		const { shareID, root } = share;
+		const isFolder = root.type === NodeType.Folder;
+		const filename = getName(root);
 
-		return new Promise(async (resolve, reject) => {
-			let progressInterval: NodeJS.Timeout | undefined;
-			let emittedStart = false;
+		await fs.promises.mkdir(this.downloadPath, { recursive: true });
+		const targetRoot = isFolder ? availablePath(this.downloadPath, sanitizeFilename(filename), true) : this.downloadPath;
+		const entries = isFolder ? await Array.fromAsync(this.walk(share, root)) : [{ node: root, segments: [sanitizeFilename(filename)] }];
+		const files = entries.filter(({ node }) => node.type !== NodeType.Folder);
+		const size = files.reduce((total, { node }) => total + (node.activeRevision?.claimedSize ?? 0), 0);
+
+		this.logger.debug(`[${shareID}] Downloading ${files.length} file(s), ${size} bytes to ${targetRoot}`);
+		this.emit('downloadstart', { shareID, filename, size });
+
+		const throttle = this.speed ? new Throttle(this.speed * 1000) : undefined;
+		const samples: Array<{ time: number; progress: number }> = [];
+		let completed = 0;
+		let current = 0;
+		let lastEmit = 0;
+
+		const reportProgress = (force = false) => {
+			const now = performance.now();
+			if (!force && now - lastEmit < PROGRESS_INTERVAL) return;
+			lastEmit = now;
+
+			const progress = completed + current;
+			samples.push({ time: now, progress });
+			while (samples.length > 2 && now - samples[0].time > SPEED_WINDOW) samples.shift();
+			const elapsed = now - samples[0].time;
+			const speed = elapsed > 0 ? ((progress - samples[0].progress) / elapsed) * 1000 : undefined;
+
+			this.emit('downloadprogress', { shareID, filename, progress: Math.min(progress, size), size: Math.max(size, progress), speed });
+		};
+
+		if (isFolder) {
+			await fs.promises.mkdir(targetRoot);
+			for (const { node, segments } of entries) {
+				if (node.type === NodeType.Folder) await fs.promises.mkdir(path.join(targetRoot, ...segments));
+			}
+		}
+
+		for (const { node, segments } of files) {
+			const filePath = availablePath(path.join(targetRoot, ...segments.slice(0, -1)), segments.at(-1)!);
+			this.logger.debug(`[${shareID}] Downloading ${filePath}`);
+
+			let written = 0;
+			const downloader = await share.client.getFileDownloader(node);
+			const sink = await createFileSink(
+				filePath,
+				(bytes) => {
+					written += bytes;
+					// with a speed limit, progress follows the paced writes instead of the faster network reads.
+					if (throttle) {
+						current = written;
+						reportProgress();
+					}
+				},
+				throttle
+			);
 
 			try {
-				await page.waitForSelector(selectors.downloadItem, {
-					timeout: 10000
+				const controller = downloader.downloadToStream(sink.stream, (downloaded) => {
+					if (!throttle) {
+						current = downloaded;
+						reportProgress();
+					}
 				});
-			} catch (err) {
-				return reject(new Error('Download did not start'));
+				await controller.completion();
+				await sink.close();
+			} catch (error) {
+				await sink.discard();
+				throw error;
 			}
 
-			progressInterval = setInterval(async () => {
-				try {
-					const downloads = await page.$$(selectors.downloadItem);
-					if (downloads.length === 0) {
-						if (progressInterval) clearInterval(progressInterval);
-						this.emit('downloadcomplete', { shareID });
-						resolve();
-					}
-
-					const downloadFileName = await page
-						.$eval(selectors.downloadFilename, (el) => el.getAttribute('aria-label') || '')
-						.catch(() => 'Unknown Filename');
-					const progressValue = await page.$eval(selectors.downloadProgress, (el) => (el as HTMLProgressElement).value).catch(() => 0);
-					const progressMax = await page.$eval(selectors.downloadProgress, (el) => (el as HTMLProgressElement).max).catch(() => 0);
-					const speedText = await page.$eval(selectors.downloadSpeed, (el) => el.textContent?.trim() || '').catch(() => '');
-
-					let speed: number | undefined;
-					if (speedText && /^\d/.test(speedText)) {
-						const match = speedText.match(/^([\d.]+)\s*([KMGT]?B)\/s$/i);
-						if (match) {
-							const num = parseFloat(match[1]);
-							const unit = match[2].toUpperCase();
-							const multipliers = {
-								B: 1,
-								KB: 1024,
-								MB: 1024 ** 2,
-								GB: 1024 ** 3,
-								TB: 1024 ** 4
-							};
-							speed = num * (multipliers[unit as keyof typeof multipliers] || 1);
-						}
-					}
-
-					if (!emittedStart) {
-						this.emit('downloadstart', {
-							shareID,
-							filename: downloadFileName,
-							size: progressMax
-						});
-						emittedStart = true;
-					}
-
-					this.emit('downloadprogress', {
-						shareID,
-						filename: downloadFileName,
-						progress: progressValue,
-						size: progressMax,
-						speed
-					});
-
-					if (progressValue >= progressMax) {
-						if (progressInterval) clearInterval(progressInterval);
-						this.emit('downloadcomplete', { shareID });
-						resolve();
-					}
-				} catch (error) {
-					this.logger.debug(`[${shareID}] Download monitor poll error: ${error}`);
-				}
-			}, 500);
-		});
-	}
-
-	private async crawlFolder(
-		page: Page,
-		visited: Set<string>,
-		path: string[] = [],
-		recursive?: boolean,
-		callback?: (page: Page, path: string[]) => Promise<void>
-	): Promise<void> {
-		const shareID = page.url().match(shareIDRegex)?.[0];
-
-		const getFolderSelectors = async () => {
-			return await page.$$eval('tbody > tr', (rows) =>
-				rows.flatMap((tableRow, rowIndex) => {
-					const tableCells = Array.from(tableRow.querySelectorAll('td'));
-					for (let i = 0; i < tableCells.length; i++) {
-						const use = tableCells[i].querySelector('svg use');
-						if (use && use.getAttribute('xlink:href') === '#mime-sm-folder') {
-							const name = tableCells[i].querySelector('[data-testid=name-cell] span')?.ariaLabel;
-							return [
-								{
-									selector: `tbody > tr:nth-child(${rowIndex + 1}) > td:nth-child(${i + 1})`,
-									name
-								}
-							];
-						}
-					}
-					return [];
-				})
-			);
-		};
-
-		visited.add(path.join('/'));
-		await callback?.(page, path);
-
-		const folderSelectors = await getFolderSelectors();
-		const folderNames = folderSelectors
-			.map((f) => f.name)
-			.filter((name): name is string => typeof name === 'string' && name !== null && name !== undefined);
-		this.logger.debug(`[${shareID}] ${(folderNames.length > 0 && `Folders in view: ${folderNames.join(', ')}`) || 'No folders found in view'}`);
-
-		if (!recursive) return;
-
-		for (const folderName of folderNames) {
-			const folderPath: string[] = [...path, folderName];
-			const folderKey = folderPath.join('/');
-
-			if (visited.has(folderKey)) {
-				this.logger.debug(`[${shareID}] Already visited "${folderKey}", skipping`);
-				continue;
-			}
-
-			this.logger.debug(`[${shareID}] Haven't visited "${folderKey}", visiting`);
-			visited.add(folderKey);
-
-			const currentSelectors = await getFolderSelectors();
-			const folder = currentSelectors.find((f) => f.name === folderName);
-
-			if (!folder) {
-				this.logger.error(`[${shareID}] No element found for folder: ${folderName}`);
-				continue;
-			}
-
-			await page.locator(folder.selector).setTimeout(2500).click({ count: 1 });
-			await page.locator(folder.selector).click({ count: 2 });
-			await new Promise((resolve) => setTimeout(resolve, 1500));
-
-			await callback?.(page, folderPath);
-
-			if (recursive) await this.crawlFolder(page, visited, folderPath, recursive, callback);
-
-			this.logger.debug(`[${shareID}] Going back up one level from ${folderPath.join('/')}`);
-			await page.locator(selectors.previousFolderBreadcrumb).setTimeout(2500).hover();
-			await page.locator(selectors.previousFolderBreadcrumb).click();
-			await new Promise((resolve) => setTimeout(resolve, 420));
+			completed += written;
+			current = 0;
 		}
-	}
 
-	private async exit(browser: Browser): Promise<void> {
-		// https://github.com/puppeteer/puppeteer/issues/7922#issuecomment-1824431350
-		const childProcess = browser.process();
-		if (childProcess) childProcess.kill(9);
-		await browser.close();
+		reportProgress(true);
+		this.emit('downloadcomplete', { shareID });
 	}
 
 	public async dl(urls: Set<string>, password?: string): Promise<PromiseSettledResult<void>[]> {
@@ -381,23 +274,13 @@ export default class PDown extends TypedEmitter<PDownEvents> {
 
 		return await Promise.allSettled(
 			[...urls].map(async (url) => {
-				const shareID = url.match(shareIDRegex)?.[0]!;
-				const browser = await this.createBrowser();
-				const page = await this.createPage(browser);
-
+				const shareID = url.match(shareIDRegex)?.[0] ?? url;
 				try {
-					this.logger.debug(`[${shareID}] Navigating to page`);
-					await page.goto(url, { waitUntil: 'networkidle2' });
-					this.logger.debug(`[${shareID}] Handling page load`);
-					await this.handlePageLoad(page, password);
-					this.logger.debug(`[${shareID}] Handled page load`);
+					const share = await this.openShare(url, password);
 					this.emit('loadcomplete');
-
-					await page.locator(selectors.shareDownloadButton).setTimeout(20000).click();
-					await this.waitForDownload(page);
+					await this.download(share);
 				} catch (error) {
-					await this.exit(browser);
-					return Promise.reject(error);
+					throw withShareID(shareID, error);
 				}
 			})
 		);
@@ -405,187 +288,19 @@ export default class PDown extends TypedEmitter<PDownEvents> {
 
 	public async ls(urls: Set<string>, recursive?: boolean, password?: string): Promise<PromiseSettledResult<ListResult>[]> {
 		this.emit('loadstart');
-		const browser = await this.createBrowser();
 
 		const result = await Promise.allSettled(
-			[...urls].map(async (url) => {
-				const shareID = url.match(shareIDRegex)?.[0]!;
-				const visited = new Set<string>();
-				const page = await this.createPage(browser);
-				let files: FileInfo;
-				let shareInfo: ShareInfoAPIResponse | undefined;
-				let folderInfo: FolderInfoAPIResponse | undefined;
-
-				const APIPromise = new Promise<void>((resolve, reject) => {
-					page!.on('response', async (response) => {
-						try {
-							await this.handleApiResponse(
-								response,
-								shareID,
-								(info) => {
-									shareInfo = info;
-									// Only resolve if it's not a folder, or if we already have folderInfo
-									if (info.Token.MIMEType !== 'Folder' || folderInfo) {
-										resolve();
-									}
-								},
-								(info) => {
-									folderInfo = info;
-									// Only resolve if we already have shareInfo
-									if (shareInfo) {
-										resolve();
-									}
-								}
-							);
-						} catch (error) {
-							reject(error);
-						}
-					});
-				});
-
+			[...urls].map(async (url): Promise<ListResult> => {
+				const shareID = url.match(shareIDRegex)?.[0] ?? url;
 				try {
-					this.logger.debug(`[${shareID}] Navigating to page`);
-					await page.goto(url, { waitUntil: 'networkidle2' });
-					this.logger.debug(`[${shareID}] Handling page load and waiting for API`);
-					await Promise.all([this.handlePageLoad(page, password), APIPromise]);
-					this.logger.debug(`[${shareID}] Handled page load and API response`);
-
-					if (!shareInfo) return Promise.reject(new Error(`[${shareID}] Failed to process share info API response`));
-
-					if ((shareInfo as ShareInfoAPIResponse).Token.MIMEType === 'Folder') {
-						const pathMap = new Map<string, FileInfo>();
-						let rootFiles: FileInfo[] = [];
-
-						const extractFiles = async (page: Page): Promise<FileInfo[]> => {
-							const result = await page.$$eval(
-								selectors.tableRows,
-								(rows, selectors) => {
-									return rows.map((row) => {
-										const sizeText = row.querySelector(selectors.itemSize)?.textContent?.trim() || '';
-										const itemInfoText =
-											row.querySelector(selectors.itemInfo)?.textContent?.trim() ||
-											row.querySelector(selectors.itemInfoFallback)?.getAttribute('alt')?.trim() ||
-											'';
-
-										const folderMatch = /^Folder - (.+)$/.exec(itemInfoText);
-										const fileMatch = /^File - ([^-]+) - (.+)$/.exec(itemInfoText);
-
-										if (folderMatch)
-											return {
-												mimeType: 'folder',
-												name: folderMatch[1].trim()
-											};
-
-										if (fileMatch) {
-											let size = 0;
-											const match = sizeText.match(/^([\d.]+)\s*(([KMGT]?)B|bytes)$/i);
-											if (match) {
-												const num = parseFloat(match[1]);
-												const unit = match[2].toUpperCase();
-												const multipliers = {
-													KB: 1024,
-													MB: 1024 ** 2,
-													GB: 1024 ** 3,
-													TB: 1024 ** 4
-												};
-												size = num * (multipliers[unit as keyof typeof multipliers] || 1);
-											}
-
-											return size
-												? {
-														mimeType: fileMatch[1].trim(),
-														name: fileMatch[2].trim(),
-														size
-													}
-												: {
-														mimeType: fileMatch[1].trim(),
-														name: fileMatch[2].trim()
-													};
-										}
-
-										throw new Error(`[${shareID}] Invalid item format: ${itemInfoText}`);
-									});
-								},
-								selectors
-							);
-
-							return result;
-						};
-
-						await this.crawlFolder(page, visited, [], recursive, async (page, path) => {
-							const currentPath = path.join('/');
-
-							this.logger.debug(`[${shareID}] [CALLBACK]: Crawling folder (${currentPath})`);
-							const files = await extractFiles(page);
-							this.logger.debug(`[${shareID}] Extracted ${files.length} files from current view`);
-
-							// For root level, just store the files directly
-							if (path.length === 0) {
-								rootFiles = files;
-
-								// Track each root file by its full path
-								files.forEach((file) => pathMap.set(file.name, file));
-							} else {
-								// For subfolders, find the parent folder
-								const folderName = path[path.length - 1];
-								const parentPath = path.slice(0, -1).join('/');
-
-								// Get the parent folder from the path map
-								let parentFolder: FileInfo | undefined;
-
-								if (parentPath === '') {
-									// Parent is at root level
-									parentFolder = rootFiles.find((f) => f.name === folderName);
-								} else {
-									// Parent is in a subfolder
-									const parentFolderPath = parentPath ? `${parentPath}/${folderName}` : folderName;
-									for (const [key, value] of pathMap.entries()) {
-										if (key === parentFolderPath) {
-											parentFolder = value;
-											break;
-										}
-									}
-								}
-
-								if (parentFolder) {
-									parentFolder.children = files;
-
-									files.forEach((file) => {
-										const filePath = currentPath ? `${currentPath}/${file.name}` : file.name;
-										pathMap.set(filePath, file);
-									});
-								}
-							}
-						});
-
-						files = {
-							mimeType: 'folder',
-							name: (await page.$eval(selectors.rootFolderBreadcrumb, (el) => el.textContent)) || '',
-							children: rootFiles
-						};
-					} else {
-						files = {
-							mimeType: (shareInfo as ShareInfoAPIResponse).Token.MIMEType,
-							name:
-								(await page
-									.locator(selectors.fileShareFilename)
-									.setTimeout(5000)
-									.map((el) => el.getAttribute('aria-label'))
-									.wait()) || '',
-							size: (shareInfo as ShareInfoAPIResponse).Token.Size
-						};
-					}
-
-					return { url, files };
+					const share = await this.openShare(url, password);
+					return { url, files: await this.describe(share, share.root, 0, recursive) };
 				} catch (error) {
-					return Promise.reject(error);
-				} finally {
-					await page.close();
+					throw withShareID(shareID, error);
 				}
 			})
 		);
 
-		await this.exit(browser);
 		this.emit('loadcomplete');
 		return result;
 	}

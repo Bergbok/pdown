@@ -20,7 +20,7 @@ jobs:
           cache: true
 
       - name: Build
-        run: vp run build
+        run: vp pack
 
       - name: Run tests
         run: vp test

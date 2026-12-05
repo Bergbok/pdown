@@ -14,7 +14,6 @@ export default defineConfig({
 		testTimeout: 30000,
 		watch: false
 	},
-	// https://oxc.rs/docs/guide/usage/formatter/config-file-reference.html
 	fmt: {
 		...oxfmtConfig,
 		ignorePatterns: ['LICENSE.md'],
@@ -22,7 +21,41 @@ export default defineConfig({
 		sortPackageJson: false
 	},
 	staged: {
-		// Formats staged files, like the previous `pretty-quick --staged` pre-commit hook.
 		'*': 'vp fmt --no-error-on-unmatched-pattern'
+	},
+	pack: {
+		entry: {
+			cli: 'src/cli.ts',
+			pdown: 'src/pdown.ts'
+		},
+		format: 'esm',
+		platform: 'node',
+		dts: true,
+		deps: {
+			onlyBundle: [
+				'@noble/hashes',
+				'@openpgp/web-stream-tools',
+				'@protontech/crypto',
+				'@protontech/drive-sdk',
+				'@protontech/openpgp',
+				'bcryptjs',
+				'core-js',
+				'ttag'
+			]
+		},
+		plugins: [
+			{
+				// https://github.com/ProtonDriveApps/sdk/tree/main/config/js/patches
+				name: 'pdown:openpgp-node',
+				resolveId: {
+					order: 'pre',
+					handler(source, importer) {
+						if (source === 'openpgp/lightweight') return this.resolve('openpgp', importer, { skipSelf: true });
+					}
+				}
+			}
+		],
+		fixedExtension: false,
+		outDir: 'dist'
 	}
 });

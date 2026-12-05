@@ -7,26 +7,29 @@ on:
       - 'v*.*.*'
 
 concurrency:
-  group: publish
-  cancel-in-progress: false
+  group: publish-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
-      - name: Setup Vite+ and install dependencies
+      - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1.22.0
         with:
           cache: true
 
+      - name: Check
+        run: vp check
+
       - name: Build
-        run: vp run build
+        run: vp pack
 
       - name: Run tests
         run: vp test
@@ -40,99 +43,52 @@ jobs:
           name: build
           path: pdown-*.tgz
   npm:
-    needs: [build]
+    needs: [test]
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
-      - name: Download build artifact
-        uses: actions/download-artifact@v8.0.2
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1.22.0
         with:
-          name: build
-          path: build
-
-      - name: Check remote
-        id: check_remote
-        run: |
-          cd build || exit 1
-          tar -xzf pdown-*.tgz
-          VERSION=${GITHUB_REF_NAME#v}
-          if npm add "pdown@${VERSION}" >/dev/null 2>&1; then
-            echo "exists=true" > $GITHUB_OUTPUT
-            echo "Version ${VERSION} of pdown is already published to npm. Skipping."
-          else
-            echo "exists=false" > $GITHUB_OUTPUT
-            echo "Version ${VERSION} of pdown is not published yet."
-          fi
-
-      - name: Setup node
-        uses: actions/setup-node@v7.2.0
-        if: steps.check_remote.outputs.exists == 'false'
-        with:
-          node-version: '*'
-          registry-url: https://registry.npmjs.org
-
-      # Ensure npm 11.5.1 or later is installed to enable trusted publishing
-      # https://docs.npmjs.com/trusted-publishers
-      - name: Update npm
-        if: steps.check_remote.outputs.exists == 'false'
-        run: npm install -g npm@latest
+          cache: true
 
       - name: Publish
-        if: steps.check_remote.outputs.exists == 'false'
-        run: npm publish ./build/pdown-*.tgz
+        run: vp pm publish --provenance
   github-packages:
-    needs: [build]
+    needs: [test]
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
+      contents: read
       packages: write
     steps:
-      - name: Download build artifact
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: build
-          path: build
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
 
-      - name: Check remote
-        id: check_remote
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          cache: true
+
+      - name: Configure registry
         run: |
-          cd build || exit 1
-          tar -xzf pdown-*.tgz
-          VERSION=${GITHUB_REF_NAME#v}
-          if npm add "pdown@${VERSION}" --registry https://npm.pkg.github.com >/dev/null 2>&1; then
-            echo "exists=true" > $GITHUB_OUTPUT
-            echo "Version ${VERSION} of pdown is already published to GitHub Packages. Skipping."
-          else
-            echo "exists=false" > $GITHUB_OUTPUT
-            echo "Version ${VERSION} of pdown is not published yet."
-          fi
+          echo "@${GITHUB_REPOSITORY_OWNER,,}:registry=https://npm.pkg.github.com" >> ~/.npmrc
+          echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> ~/.npmrc
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Setup node
-        uses: actions/setup-node@v7.2.0
-        if: steps.check_remote.outputs.exists == 'false'
-        with:
-          node-version: '*'
-          registry-url: https://npm.pkg.github.com
+      # GitHub Packages only hosts scoped packages, and package names must be lowercase
+      - name: Scope package name
+        run: vp pm pkg set name="@${GITHUB_REPOSITORY_OWNER,,}/pdown"
 
       - name: Publish
-        if: steps.check_remote.outputs.exists == 'false'
-        run: |
-          npm config set registry=https://npm.pkg.github.com
-          cd build
-          tar -xzf pdown-*.tgz
-          cd package
-          npm pkg delete scripts.prepack
-          npm pkg delete scripts.postpack
-          npm pkg delete scripts.prepare
-          npm pkg set name="@${GITHUB_REPOSITORY_OWNER}/pdown"
-          npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: vp pm publish --no-git-checks
   github-release:
-    needs: [build]
+    needs: [test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

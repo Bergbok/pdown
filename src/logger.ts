@@ -1,5 +1,5 @@
 import winston from 'winston';
-import { uncolorize, unlink } from './formatters.js';
+import { uncolorize, unlink } from './formatters.ts';
 
 const consoleTransport = new winston.transports.Console({
 	format: winston.format.printf((info) => String(info.message).trim())

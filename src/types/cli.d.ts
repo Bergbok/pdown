@@ -1,10 +1,6 @@
-import type { LaunchOptions } from 'puppeteer';
-
 export interface CliOptions {
-	cookies?: string;
 	json?: boolean;
 	password?: string;
-	puppeteerOptions?: LaunchOptions;
 	quiet?: boolean;
 	speed?: number;
 	userAgent?: string;
