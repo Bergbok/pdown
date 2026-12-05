@@ -60,7 +60,7 @@
 		"@protontech/drive-sdk": "^0.25.0",
 		"@types/cli-progress": "^3.11.6",
 		"@types/mime-db": "^1.43.6",
-		"@types/node": "^22.20.7",
+		"@types/node": "^26.6.11",
 		"core-js": "^3.51.0",
 		"typescript": "^6.0.2",
 		"vite-plus": "catalog:"
