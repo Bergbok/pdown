@@ -100,7 +100,7 @@ jobs:
           path: build
 
       - name: Release
-        uses: softprops/action-gh-release@v3.0.5
+        uses: softprops/action-gh-release@v3.0.6
         with:
           name: '${{ github.ref_name }}'
           prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
