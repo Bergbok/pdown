@@ -248,7 +248,7 @@ importers:
         version: 22.20.7
       core-js:
         specifier: ^3.51.0
-        version: 3.51.0
+        version: 3.52.0
       typescript:
         specifier: ^6.0.2
         version: 6.0.3
@@ -962,8 +962,8 @@ packages:
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
-  core-js@3.51.0:
-    resolution: {integrity: sha512-7bDKx/5jm5MxzsXxc93g6Z2+4ZsuT/MddrfRmTDJNAkWsYWHU8EVNEsBiIEWnMAMCHMmRfUEjkuo3jeNBOIHRw==}
+  core-js@3.52.0:
+    resolution: {integrity: sha512-mlIMGqd1XxzbdIJzEYnhj5V/z4ciyZ4V4xsw13z2ZINqviuET66XPGcqsUIWd4pcu7DIc9Ar/p9iwZV6PNDviA==}
 
   dedent@1.5.1:
     resolution: {integrity: sha512-+LxW+KLWxu3HW3M2w2ympwtqPrqYRzU8fqi6Fhd18fBALe15blJPI/I4+UHveMVG6lJqB4JNd4UG0S5cnVHwIg==}
@@ -1660,7 +1660,7 @@ snapshots:
       '@openpgp/web-stream-tools': 0.3.1(@types/node@22.20.7)(typescript@6.0.3)
       bcryptjs: 3.0.3
       comlink: 4.4.2
-      core-js: 3.51.0
+      core-js: 3.52.0
       openpgp: '@protontech/openpgp@6.3.1(@openpgp/web-stream-tools@0.3.1(@types/node@22.20.7)(typescript@6.0.3))'
     transitivePeerDependencies:
       - '@types/node'
@@ -1951,7 +1951,7 @@ snapshots:
 
   convert-source-map@2.0.0: {}
 
-  core-js@3.51.0: {}
+  core-js@3.52.0: {}
 
   dedent@1.5.1: {}
 
